@@ -1,0 +1,146 @@
+# Distributed Cycles render of robot.py on GitHub-hosted runners.
+# A "plan" job turns .github/render-config.json into a job matrix; up to 20
+# runners render frame chunks in parallel; a final job synthesises the sound,
+# assembles the H.264/AAC MP4 and attaches it to a draft release.
+name: Render robot planter
+
+on:
+  push:
+    branches: [claude/gifted-hopper-9erua4]
+    paths: [robot.py, .github/render-config.json, .github/workflows/render.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: render
+  cancel-in-progress: true
+
+env:
+  BPY_VERSION: "5.3.1"
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      mode: ${{ steps.plan.outputs.mode }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        name: Build the render matrix
+        run: |
+          python3 - <<'PY'
+          import json, os
+          cfg = json.load(open(".github/render-config.json"))
+          extra = ""
+          if cfg.get("samples"):
+              extra += f" --samples {cfg['samples']}"
+          if cfg.get("percent"):
+              extra += f" --percent {cfg['percent']}"
+          inc = []
+          if cfg["mode"] == "smoke":
+              inc.append({"name": "pipeline check 1-12", "args": "--frames 1-12 --percent 25 --samples 4"})
+              for f in cfg.get("quality_frames", []):
+                  inc.append({"name": f"timing frame {f}", "args": f"--frames {f}-{f}{extra}"})
+          else:
+              n = int(cfg["chunks"])
+              total = 576                                  # frames 1..576 (24 s at 24 fps)
+              per = -(-total // n)
+              n_used = -(-total // per)                    # drop chunks that would be empty
+              inc = [{"name": f"chunk {i + 1}/{n_used}", "args": f"--chunk {i}/{n}{extra}"} for i in range(n_used)]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write("matrix=" + json.dumps({"include": inc}) + "\n")
+              fh.write("mode=" + cfg["mode"] + "\n")
+          print(json.dumps(inc, indent=1))
+          PY
+
+  frames:
+    needs: plan
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: System libraries for Blender
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libxrender1 libxxf86vm1 libxfixes3 libxi6 libxkbcommon0 libsm6 libgl1 libegl1 > /dev/null
+      - name: Install Blender as a Python module
+        run: pip install --quiet "bpy==${BPY_VERSION}"
+      - name: Render
+        env:
+          RENDER_ARGS: ${{ matrix.args }}
+        run: |
+          nproc; free -g
+          python - <<'PY'
+          import os, runpy, shlex, sys
+          sys.argv = ["blender", "--"] + shlex.split(os.environ["RENDER_ARGS"]) + ["--no-video", "--no-sound", "--outdir", "out"]
+          runpy.run_path("robot.py", run_name="__main__")
+          PY
+          ls out/render/frame_*.png | wc -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frames-${{ strategy.job-index }}
+          path: out/render/frame_*.png
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  video:
+    needs: [plan, frames]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: System libraries for Blender
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libxrender1 libxxf86vm1 libxfixes3 libxi6 libxkbcommon0 libsm6 libgl1 libegl1 > /dev/null
+      - name: Install Blender as a Python module
+        run: pip install --quiet "bpy==${BPY_VERSION}"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: frames-*
+          path: out/render
+          merge-multiple: true
+      - name: Sound + MP4 assembly
+        run: |
+          ls out/render/frame_*.png | wc -l
+          python - <<'PY'
+          import runpy, sys
+          sys.argv = ["blender", "--", "--assemble-only", "--outdir", "out"]
+          runpy.run_path("robot.py", run_name="__main__")
+          PY
+          ls -la out/render out/render/audio
+      - uses: actions/upload-artifact@v4
+        with:
+          name: robot-planter-video
+          path: |
+            out/render/robot_planter.mp4
+            out/render/audio/*.wav
+          retention-days: 30
+      - name: Attach to a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ needs.plan.outputs.mode }}
+        run: |
+          stills=""
+          for f in 0060 0300 0412 0566; do
+            [ -f "out/render/frame_$f.png" ] && cp "out/render/frame_$f.png" "still_$f.png" && stills="$stills still_$f.png"
+          done
+          gh release create "render-${GITHUB_RUN_ID}" out/render/robot_planter.mp4 out/render/audio/*.wav $stills \
+            --draft --target "${GITHUB_SHA}" --title "Robot planter render (${MODE}, run ${GITHUB_RUN_NUMBER})" \
+            --notes "Rendered by GitHub Actions run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} from ${GITHUB_SHA}."

@@ -17,6 +17,11 @@
 #     --samples N          override Cycles samples
 #     --percent P          override resolution percentage
 #     --outdir PATH        folder for the .blend (//render/ is created next to it)
+#     --chunk I/N          render only chunk I (0-based) of N equal frame chunks
+#                          (distributed rendering on several machines)
+#     --no-sound           skip the sound synthesis (e.g. on render-only machines)
+#     --assemble-only      build + sound, then assemble the MP4 from frames that
+#                          already exist in //render/ (after a distributed render)
 #
 #  Output (relative to the saved .blend):
 #     //render/frame_0001.png ... frame_0576.png
@@ -117,7 +122,8 @@ def safe(fn, *args, what="", **kwargs):
 # -----------------------------------------------------------------------------
 def parse_cli():
     global PREVIEW, RENDER_ANIMATION, ASSEMBLE_VIDEO
-    opts = {"frames": None, "samples": None, "percent": None, "outdir": None}
+    opts = {"frames": None, "samples": None, "percent": None, "outdir": None,
+            "no_sound": False, "assemble_only": False}
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     i = 0
     while i < len(argv):
@@ -129,6 +135,17 @@ def parse_cli():
             RENDER_ANIMATION = False
         elif a == "--no-video":
             ASSEMBLE_VIDEO = False
+        elif a == "--no-sound":
+            opts["no_sound"] = True
+        elif a == "--assemble-only":
+            opts["assemble_only"] = True
+        elif a == "--chunk" and nxt:
+            ci, cn = (int(v) for v in nxt.split("/", 1))
+            total = FRAME_END - FRAME_START + 1
+            per = -(-total // max(1, cn))
+            lo = FRAME_START + ci * per
+            opts["frames"] = (lo, min(FRAME_END, lo + per - 1))
+            i += 1
         elif a == "--frames" and nxt:
             if "-" in nxt:
                 lo, hi = nxt.split("-", 1)
@@ -5240,12 +5257,20 @@ def main():
     run_step("Birds", build_birds)
     run_step("Render settings", setup_render, opts)
     run_step("Save .blend", save_blend, opts)
-    run_step("Sound", build_sound)
-    run_step("Save .blend (with sound)", save_blend, opts)
-    if RENDER_ANIMATION:
-        run_step("Render PNG sequence", render_frames, opts)
-        if ASSEMBLE_VIDEO:
-            run_step("Assemble MP4", assemble_video, opts)
+    if opts.get("no_sound"):
+        log("--no-sound: skipping the sound synthesis")
+    else:
+        run_step("Sound", build_sound)
+        run_step("Save .blend (with sound)", save_blend, opts)
+    if opts.get("assemble_only"):
+        run_step("Assemble MP4", assemble_video, opts)
+    elif RENDER_ANIMATION:
+        if opts.get("frames") and opts["frames"][0] > opts["frames"][1]:
+            log(f"empty frame range {opts['frames']} - nothing to render")
+        else:
+            run_step("Render PNG sequence", render_frames, opts)
+            if ASSEMBLE_VIDEO:
+                run_step("Assemble MP4", assemble_video, opts)
     log("=" * 70)
     ok = sum(1 for _n, s, _t in STEP_RESULTS if s)
     for name, s, t in STEP_RESULTS:

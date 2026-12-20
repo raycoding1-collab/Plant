@@ -1,0 +1,7 @@
+{
+  "mode": "smoke",
+  "chunks": 144,
+  "samples": null,
+  "percent": null,
+  "quality_frames": [60, 300]
+}
