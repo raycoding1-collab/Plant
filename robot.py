@@ -221,10 +221,6 @@ def servo_ease(t, zeta=0.62, settle=4.6):
     return resp(t) + (1.0 - end) * smootherstep(t)
 
 
-def v3(x=0.0, y=0.0, z=0.0):
-    return Vector((x, y, z))
-
-
 def rot2(vx, vy, ang):
     c, s = math.cos(ang), math.sin(ang)
     return vx * c - vy * s, vx * s + vy * c
@@ -456,7 +452,7 @@ def link(obj, col=None):
 # -----------------------------------------------------------------------------
 NOISE_OFS = Vector((SEED * 0.137 % 97.0, SEED * 0.291 % 89.0, 13.7))
 SUN_ELEVATION = math.radians(6.0)
-SUN_HEADING = math.radians(128.0)       # horizontal direction towards the sun (from +X, CCW)
+SUN_HEADING = math.radians(145.0)       # horizontal direction towards the sun (from +X, CCW)
 ROW_OFFSET = 0.26                       # sapling row: left of the walking line
 ROW_SPACING = 2.5
 N_PLANTED = 12
@@ -650,7 +646,8 @@ class MotionPlan:
         self.v = v
         self.s = s
         self.acc = np.gradient(v, self.DT)
-        self.u = np.array([-0.14 * smootherstep((t - (TL["walk"] + 0.2)) / 2.2) for t in ts])
+        # side-step away from the freshly planted sapling while walking on
+        self.u = np.array([-0.12 * smootherstep((t - (TL["walk"] + 0.2)) / 2.6) for t in ts])
 
     def _interp(self, arr, t):
         return float(np.interp(t, self.ts, arr))
@@ -865,11 +862,12 @@ class NB:
 
     def maprange(self, v, a, b, c=0.0, d=1.0, clamp_=True, interp="LINEAR"):
         n = self.node("ShaderNodeMapRange", clamp=clamp_, interpolation_type=interp)
-        self.set(n, 0, v) if isinstance(v, bpy.types.NodeSocket) else None
+        if isinstance(v, bpy.types.NodeSocket):
+            self.link(v, n.inputs[0])
+        else:
+            n.inputs[0].default_value = v
         n.inputs[1].default_value, n.inputs[2].default_value = a, b
         n.inputs[3].default_value, n.inputs[4].default_value = c, d
-        if not isinstance(v, bpy.types.NodeSocket):
-            n.inputs[0].default_value = v
         return n.outputs[0]
 
     def mix(self, fac, a, b, blend="MIX"):
@@ -992,7 +990,6 @@ def mat_paint(name, base, rough=0.48, wear=True, primer=(0.42, 0.43, 0.44), coat
         "Red": col_var, "Green": col_var, "Blue": col_var}).outputs[0], blend="MULTIPLY")
     bsdf = nb.principled(Roughness=rough_s, Coat_Weight=coat, Coat_Roughness=0.25)
     nb.set(bsdf, "Specular IOR Level", 0.5)
-    metallic = 0.0
     if wear:
         em = edge_mask(nb)
         chip_n = nb.noise(oc, scale=24.0, detail=8.0, rough=0.7)
@@ -1110,7 +1107,7 @@ def mat_led():
     col = nb.mix(g, (0.0, 0.78, 1.0), (0.12, 1.0, 0.22))
     em = nb.node("ShaderNodeEmission")
     nb.set(em, "Color", col)
-    nb.set(em, "Strength", nb.math("MULTIPLY", pw, 22.0))
+    nb.set(em, "Strength", nb.math("MULTIPLY", pw, 30.0))
     glass = nb.principled(Base_Color=(0.6, 0.9, 1.0), Roughness=0.08, Transmission_Weight=0.8, Coat_Weight=1.0)
     add = nb.node("ShaderNodeAddShader")
     nb.link(em.outputs[0], add.inputs[0])
@@ -1375,7 +1372,7 @@ def build_materials():
     M["treebark"] = mat_simple("EN_TreeBark", (0.05, 0.04, 0.03), rough=0.9, bump_scale=20.0, bump_str=0.5)
     M["bird"] = mat_simple("EN_Bird", (0.035, 0.03, 0.028), rough=0.55, sheen=0.4)
     M["dust"] = mat_dust()
-    M["volume"] = mat_volume(0.0011, color=(1.0, 0.86, 0.68))
+    M["volume"] = mat_volume(0.0017, anisotropy=0.75, color=(1.0, 0.86, 0.68))
     M["mist"] = mat_volume(0.00028, "EN_DistantMist", anisotropy=0.55, color=(1.0, 0.88, 0.76))
     STATE["mat"] = M
     log(f"{len(M)} materials created")
@@ -1485,11 +1482,11 @@ class Geo:
             for i in range(segs):
                 j = (i + 1) % segs
                 tmp.faces.new((rings[k][i], rings[k][j], rings[k + 1][j], rings[k + 1][i]))
-        if cap:
+        if cap:                                      # close open ends (r > 0 only)
             for ring, flip in ((rings[0], True), (rings[-1], False)):
-                if ring[0].co.length > 1e-6 or True:
+                if ring[0].co.xy.length > 1e-6:
                     try:
-                        f = tmp.faces.new(list(reversed(ring)) if flip else ring)
+                        tmp.faces.new(list(reversed(ring)) if flip else ring)
                     except ValueError:
                         pass
         bmesh.ops.recalc_face_normals(tmp, faces=tmp.faces)
@@ -1743,7 +1740,7 @@ def build_robot():
         g.cylinder(BW(0.453, sy * 0.034, 0.05), 0.0115, 0.01, M["lens"], axis="X", segs=24)
         g.bolt(BW(0.33, sy * 0.0752, 0.085), (0, sy, 0), BO, r=0.0035)
     g.cylinder(BW(0.453, 0, 0.034), 0.006, 0.01, M["lens"], axis="X", segs=16)
-    g.cylinder(BW(0.43, 0.0, 0.1035), 0.013, 0.004, DM, bevel=0.001)                    # LED bezel
+    g.sphere(BW(0.4545, 0.0, 0.0905), 0.0145, DM, segs=20, rings=10)                   # LED bezel
     head = g.to_object(origin=BW(nx, 0, nz), col=col)
     parts[head] = "head_pitch"
     g = Geo("RB_Visor")
@@ -1751,7 +1748,8 @@ def build_robot():
     visor = g.to_object(origin=BW(nx, 0, nz), col=col, bevel=0.0)
     parts[visor] = "head_pitch"
     g = Geo("RB_StatusLED")
-    g.sphere(BW(0.43, 0.0, 0.1055), 0.0085, M["led"], scale=(1, 1, 0.75), segs=20, rings=10)
+    # status LED on the front-top edge above the visor: visible from the front and from below
+    g.sphere(BW(0.4625, 0.0, 0.0925), 0.0105, M["led"], scale=(1, 1, 0.85), segs=20, rings=10)
     led = g.to_object(origin=BW(nx, 0, nz), col=col, bevel=0.0)
     led["led_green"] = 0.0
     led["led_power"] = 1.0
@@ -2214,7 +2212,8 @@ def _join_mesh(ob, me_add, mat):
     me = ob.data
     bm = bmesh.new()
     bm.from_mesh(me)
-    lay = bm.verts.layers.float.get("leaf") or bm.verts.layers.float.new("leaf")
+    if bm.verts.layers.float.get("leaf") is None:
+        bm.verts.layers.float.new("leaf")
     if mat not in list(me.materials):
         me.materials.append(mat)
     mi = list(me.materials).index(mat)
@@ -3186,7 +3185,6 @@ def rand_value(nb, dtype, mn, mx, seed, id_socket=None):
 
 
 def build_soil():
-    plan = STATE["plan"]
     site = STATE["site"]
     s1 = sapling_s(1) - 2.0
     near0, near1 = S_STOP - 5.3, S_STOP + 2.6
@@ -3413,14 +3411,14 @@ def build_planted_row():
         tmp = bmesh.new()
         bmesh.ops.create_circle(tmp, cap_ends=True, segments=40, radius=0.19)
         bmesh.ops.subdivide_edges(tmp, edges=list(tmp.edges), cuts=3, use_grid_fill=True)
-        res = bmesh.ops.triangulate(tmp, faces=list(tmp.faces))
+        bmesh.ops.triangulate(tmp, faces=list(tmp.faces))
         bmesh.ops.subdivide_edges(tmp, edges=list(tmp.edges), cuts=2, use_grid_fill=False)
         for v in tmp.verts:
             r = v.co.length / 0.19
             bowl = max(0.0, 1 - r * r) ** 1.5
             v.co.z = 0.032 * bowl + 0.004 * noise.noise(v.co * 70 + Vector((i, 0, 0))) * bowl - 0.006 * r
         g.add_bm(tmp, M["clump"], Matrix.Translation((x, y, z)))
-        mo = g.to_object(col=col, bevel=0.0, weighted=False)
+        g.to_object(col=col, bevel=0.0, weighted=False)
         # stake (pointed post) and a rubber tie
         hd = PATH.heading(s)
         sx_, sy_ = x - math.sin(hd) * 0.08, y + math.cos(hd) * 0.08
@@ -3441,6 +3439,20 @@ def build_planted_row():
     log(f"planted row: {len(out)} saplings")
 
 
+def foliage_clump_bm(rng, radius):
+    """Irregular leafy clump: an icosphere pushed in and out by two octaves of
+    noise so the silhouette breaks up like foliage seen from a distance."""
+    tmp = bmesh.new()
+    bmesh.ops.create_icosphere(tmp, subdivisions=2, radius=radius)
+    o = Vector((rng.random() * 80, rng.random() * 80, rng.random() * 80))
+    for v in tmp.verts:
+        p = v.co / radius
+        d = 0.42 * noise.noise(p * 1.7 + o) + 0.22 * noise.noise(p * 4.3 + o * 1.3)
+        v.co *= 1.0 + d
+        v.co.z *= 0.8
+    return tmp
+
+
 def build_trees():
     """Distant trees whose canopies break the low sun into light shafts."""
     M = STATE["mat"]
@@ -3455,14 +3467,14 @@ def build_trees():
                M["treebark"], segs=10, radii=[0.38, 0.24, 0.1])
         crown_c = Vector((0, 0, trunk_h + (H - trunk_h) * 0.5))
         crown_r = Vector((rng.uniform(3.4, 4.8), rng.uniform(3.4, 4.8), (H - trunk_h) * 0.5))
-        for b in range(rng.randint(60, 85)):
-            while True:                          # point inside the crown ellipsoid
+        for b in range(rng.randint(150, 190)):
+            while True:                          # leafy clumps biased to the crown surface
                 q = Vector((rng.uniform(-1, 1), rng.uniform(-1, 1), rng.uniform(-1, 1)))
-                if q.length <= 1.0:
+                if 0.45 <= q.length <= 1.0:
                     break
             c = crown_c + Vector((q.x * crown_r.x, q.y * crown_r.y, q.z * crown_r.z))
-            rad = rng.uniform(0.55, 1.15) * (1.15 - 0.4 * q.length)
-            tmp = make_rock_bm(rng, rad, squash=rng.uniform(0.65, 0.95), subdiv=2)
+            rad = rng.uniform(0.32, 0.72)
+            tmp = foliage_clump_bm(rng, rad)
             g.add_bm(tmp, M["treeleaf"], Matrix.Translation(c))
         for b in range(4):
             a = rng.uniform(0, 2 * math.pi)
@@ -3701,7 +3713,8 @@ def animate_secondary():
             rots = [body_M[i].to_3x3() @ Euler(ob.get("rest_rot", (0, 0, 0))).to_matrix() for i in range(len(frames))]
         _p, a = finite_accel(pts, dt)
         a[:, 2] *= 0.3
-        bend = spring_response(a, dt, 2.3, 0.16, 1.0, limit=0.05) * 0.0105 * (2 * math.pi * 2.3) ** 2 / 9.0
+        # damped spring (2.3 Hz): steady deflection = a / w^2, scaled for a slim stem
+        bend = spring_response(a, dt, 2.3, 0.16, 0.35, limit=0.045)
         if ob == sap:
             bend[i_r + 30:] *= 0.0
         loc = [rots[i].transposed() @ Vector(bend[i]) for i in range(len(frames))]
@@ -3716,9 +3729,9 @@ def animate_secondary():
         deltas = [M @ brest_inv for M in Ms]
         pts = [D @ rest_p for D in deltas]
         _p, a = finite_accel(pts, dt)
-        off = spring_response(a, dt, 3.2, 0.16, 1.0, limit=0.5) * 0.0045
+        off = spring_response(a, dt, 3.2, 0.2, 0.45, limit=0.05)          # metres
         n = np.linalg.norm(off, axis=1, keepdims=True)
-        off = np.where(n > 0.012, off * (0.012 / np.maximum(n, 1e-9)), off)
+        off = np.where(n > 0.009, off * (0.009 / np.maximum(n, 1e-9)), off)
         keys = [rest_p + deltas[i].to_3x3().transposed() @ Vector(off[i]) for i in range(len(frames))]
         for c in range(3):
             bake_values(em, "location", c, frames, [k[c] for k in keys], group="jiggle")
@@ -4063,17 +4076,17 @@ def build_cameras():
     cam2 = make_camera("Cam2_Closeup", 50.0, 2.0, f2, col)
     led_world = []
     for i, t in enumerate(times):
-        led_world.append(body_pos(i, t) + Vector((0.43 * math.cos(yaw), 0.43 * math.sin(yaw), 0.1)))
+        led_world.append(body_pos(i, t) + Vector((0.46 * math.cos(yaw), 0.46 * math.sin(yaw), 0.09)))
     aim, focus, cpos = [], [], []
     for i, t in enumerate(times):
-        dx, dy = rot2(1.42 + 0.10 * smoothstep(7.0, 20.0, t), -0.68, yaw)
+        dx, dy = rot2(1.55 + 0.10 * smoothstep(7.0, 20.0, t), -0.70, yaw)
         base = Vector((hole.x + dx, hole.y + dy, 0.0))
-        base.z = terrain_h(base.x, base.y) + 0.40 - 0.03 * smoothstep(7.0, 12.0, t)
+        base.z = terrain_h(base.x, base.y) + 0.31 - 0.02 * smoothstep(7.0, 12.0, t)
         cpos.append(base)
         grip = tool_pos(i)
         w_grip = smoothstep(10.2, 10.8, t) * (1 - smoothstep(13.2, 13.8, t))
-        w_head = smoothstep(16.6, 17.0, t) * (1 - smoothstep(18.0, 18.6, t))
-        a = hole.lerp(led_world[i], 0.40 + 0.22 * w_head) + Vector((0, 0, 0.02))
+        w_head = smoothstep(16.3, 16.9, t) * (1 - smoothstep(18.0, 18.6, t))
+        a = hole.lerp(led_world[i], 0.50 + 0.12 * w_head) + Vector((0, 0, 0.0))
         a = a.lerp(grip, 0.45 * w_grip)
         aim.append(a)
         fp = hole + Vector((0, 0, 0.05))
@@ -4569,7 +4582,6 @@ def layer_ambience(mx, A):
 def layer_servos(mx, A, sp):
     """Servo whine whose pitch and level follow each joint's angular speed."""
     frames = A["frames"]
-    t = _t_axis()
     rng = np.random.default_rng(SEED + 2002)
     for name, (speed, pos, f0, k, lvl) in A["joints"].items():
         if np.max(speed) < 0.05:
@@ -4928,11 +4940,12 @@ def build_sound():
     # sound strip in the main scene for playback in the UI (not used for rendering)
     scene = bpy.context.scene
     se = scene.sequence_editor_create()
-    for st in list(se.strips):
+    strips = vse_strips(se)
+    for st in list(strips):
         if st.type == "SOUND":
-            se.strips.remove(st)
+            strips.remove(st)
     rel = bpy.path.relpath(STATE["mix_path"]) if bpy.data.filepath else STATE["mix_path"]
-    se.strips.new_sound(name="SoundMix", filepath=rel, channel=1, frame_start=FRAME_START)
+    strips.new_sound(name="SoundMix", filepath=rel, channel=1, frame_start=FRAME_START)
     scene.render.use_sequencer = False
 
 
@@ -5114,10 +5127,17 @@ def render_frames(opts):
         scene.frame_start, scene.frame_end = old
 
 
+def vse_strips(se):
+    """Blender 5.x: SequenceEditor.strips (fallback: the pre-4.4 'sequences')."""
+    if hasattr(se, "strips"):
+        return se.strips
+    log("SequenceEditor.strips missing - using the legacy 'sequences' API", "WARN")
+    return se.sequences
+
+
 def assemble_video(opts):
     """PNG sequence + sound mix -> H.264 MP4 (AAC 320 kbps) via the sequencer."""
     import re
-    scene = bpy.context.scene
     rdir = bpy.path.abspath("//render/")
     if not os.path.isdir(rdir):
         log("no render folder - nothing to assemble", "WARN")
@@ -5143,19 +5163,24 @@ def assemble_video(opts):
     asm.frame_start = 1
     asm.frame_end = len(run)
     se = asm.sequence_editor_create()
-    for st in list(se.strips):
-        se.strips.remove(st)
-    strip = se.strips.new_image(name="Frames", filepath=os.path.join(rdir, run[0]), channel=1, frame_start=1,
-                                fit_method="FIT")
+    strips = vse_strips(se)
+    for st in list(strips):
+        strips.remove(st)
+    strip = strips.new_image(name="Frames", filepath=os.path.join(rdir, run[0]), channel=1, frame_start=1,
+                             fit_method="FIT")
     for fn in run[1:]:
         strip.elements.append(fn)
     wav = os.path.join(rdir, "audio", "mix.wav")
     if os.path.isfile(wav):
-        snd = se.strips.new_sound(name="SoundMix", filepath=wav, channel=2, frame_start=1)
+        snd = strips.new_sound(name="SoundMix", filepath=wav, channel=2, frame_start=1)
         offset = (first_num - FRAME_START)
         if offset > 0:                           # partial renders keep picture and sound in sync
-            snd.frame_offset_start = offset
-            snd.frame_start = 1 - offset
+            if hasattr(snd, "content_start"):    # Blender 5.x strip timing API
+                snd.content_start = 1 - offset
+                snd.left_handle = 1
+            else:
+                snd.frame_start = 1 - offset
+                snd.frame_offset_start = offset
         log("sound mix attached to the video")
     else:
         log("mix.wav missing - the video will be silent", "WARN")
@@ -5189,7 +5214,6 @@ def assemble_video(opts):
 #  MAIN
 # =============================================================================
 def main():
-    global PREVIEW
     opts = parse_cli()
     log("=" * 70)
     log(f"ROBOT PLANTER build  (PREVIEW={PREVIEW}, render={RENDER_ANIMATION}, video={ASSEMBLE_VIDEO})")
