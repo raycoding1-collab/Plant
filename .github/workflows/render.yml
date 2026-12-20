@@ -133,6 +133,8 @@ jobs:
             out/render/audio/*.wav
           retention-days: 30
       - name: Attach to a draft release
+        id: release
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           MODE: ${{ needs.plan.outputs.mode }}
@@ -144,3 +146,12 @@ jobs:
           gh release create "render-${GITHUB_RUN_ID}" out/render/robot_planter.mp4 out/render/audio/*.wav $stills \
             --draft --target "${GITHUB_SHA}" --title "Robot planter render (${MODE}, run ${GITHUB_RUN_NUMBER})" \
             --notes "Rendered by GitHub Actions run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} from ${GITHUB_SHA}."
+      - name: Fallback - publish the video on the render-output branch
+        if: steps.release.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir pub && cp out/render/robot_planter.mp4 out/render/audio/*.wav pub/
+          cd pub && git init -q && git checkout -q -b render-output && git add .
+          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -q -m "Render ${GITHUB_RUN_ID}"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" render-output

@@ -1,6 +1,6 @@
 {
-  "mode": "smoke",
-  "chunks": 144,
+  "mode": "full",
+  "chunks": 96,
   "samples": null,
   "percent": null,
   "quality_frames": [60, 300]
