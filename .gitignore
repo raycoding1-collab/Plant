@@ -2,3 +2,4 @@ render/
 *.blend
 *.blend1
 __pycache__/
+final/
